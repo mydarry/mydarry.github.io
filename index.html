@@ -1,0 +1,965 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>火柴人突围</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: #111820;
+      color: #f3f6f8;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-width: 320px;
+      min-height: 100vh;
+      overflow: hidden;
+      background: #111820;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+    }
+
+    .hud {
+      position: fixed;
+      inset: 18px 20px auto;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      pointer-events: none;
+      text-shadow: 0 2px 5px #000;
+    }
+
+    .stat {
+      padding: 10px 14px;
+      border: 1px solid #ffffff20;
+      border-radius: 12px;
+      background: #101820c9;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .health-track {
+      width: 130px;
+      height: 8px;
+      margin-top: 7px;
+      overflow: hidden;
+      border-radius: 99px;
+      background: #ffffff24;
+    }
+
+    #healthBar {
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      background: #53df91;
+      transition: width 120ms linear, background 120ms linear;
+    }
+
+    .help {
+      position: fixed;
+      inset: auto 16px 14px;
+      color: #c1ccd5;
+      text-align: center;
+      font-size: 13px;
+      text-shadow: 0 2px 5px #000;
+      pointer-events: none;
+    }
+
+    .overlay {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background: #080d12a8;
+    }
+
+    .panel {
+      width: min(440px, 100%);
+      padding: 30px;
+      border: 1px solid #ffffff24;
+      border-radius: 20px;
+      background: #17212bf2;
+      text-align: center;
+      box-shadow: 0 20px 70px #0008;
+    }
+
+    h1 { margin: 0 0 10px; font-size: 34px; }
+    .panel p { color: #c1ccd5; line-height: 1.7; }
+
+    button {
+      margin-top: 12px;
+      padding: 12px 25px;
+      border: 0;
+      border-radius: 10px;
+      background: #58d894;
+      color: #0c1711;
+      font: inherit;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    button:hover { background: #78e7aa; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="game" aria-label="火柴人突围游戏画面"></canvas>
+
+  <div class="hud">
+    <div class="stat">
+      <div>生命值</div>
+      <div class="health-track"><div id="healthBar"></div></div>
+    </div>
+    <div class="stat">弹药：<span id="ammo">40 / 40</span></div>
+    <div class="stat">回合：<span id="round">0</span></div>
+    <div class="stat">武器：<span id="weapon">步枪</span></div>
+    <div class="stat">得分：<span id="score">0</span></div>
+  </div>
+
+  <div class="help">A / D 或 ← / → 行走 · W / 空格 / ↑ 跳跃 · 鼠标瞄准 · 左键攻击 · 1 步枪 · 2 刀 · R 换弹</div>
+
+  <div class="overlay" id="overlay">
+    <div class="panel">
+      <h1 id="title">火柴人突围</h1>
+      <p id="message">逐回合击败敌人，每回合只有一名对手。<br>敌人会持枪追击、射击并跳上平台。<br>按 1 使用步枪，按 2 使用范围挥砍的刀。</p>
+      <button id="startButton">开始游戏</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d");
+      const overlay = document.getElementById("overlay");
+      const title = document.getElementById("title");
+      const message = document.getElementById("message");
+      const startButton = document.getElementById("startButton");
+      const healthBar = document.getElementById("healthBar");
+      const ammoLabel = document.getElementById("ammo");
+      const roundLabel = document.getElementById("round");
+      const weaponLabel = document.getElementById("weapon");
+      const scoreLabel = document.getElementById("score");
+      const gunImage = new Image();
+      gunImage.src = "./步枪.webp";
+
+      const magazineSize = 40;
+      const worldWidth = 4800;
+      const gravity = 1700;
+      const keys = new Set();
+      const bullets = [];
+      const enemyBullets = [];
+      const enemies = [];
+      const pointer = { x: 0, y: 0, down: false };
+      let width = 0;
+      let height = 0;
+      let groundY = 0;
+      let cameraX = 0;
+      let platforms = [];
+      let lastFrame = 0;
+      let elapsed = 0;
+      let round = 0;
+      let roundDelay = 0;
+      let running = false;
+      let reloading = false;
+      let reloadTimer = 0;
+      let fireTimer = 0;
+      let muzzleFlash = 0;
+      let knifeSwing = 0;
+      let currentWeapon = "rifle";
+      let nextHitTime = 0;
+      let player;
+
+      function buildLevel() {
+        groundY = Math.max(210, height - 72);
+        platforms = [
+          { x: 190, y: Math.max(96, groundY - 90), width: 205 },
+          { x: 460, y: Math.max(96, groundY - 145), width: 185 },
+          { x: 705, y: Math.max(96, groundY - 100), width: 195 },
+          { x: 970, y: Math.max(96, groundY - 155), width: 190 },
+          { x: 1235, y: Math.max(96, groundY - 105), width: 190 },
+          { x: 1495, y: Math.max(96, groundY - 150), width: 195 },
+          { x: 1765, y: Math.max(96, groundY - 95), width: 205 },
+          { x: 2040, y: Math.max(96, groundY - 150), width: 190 },
+          { x: 2305, y: Math.max(96, groundY - 100), width: 200 },
+          { x: 2575, y: Math.max(96, groundY - 155), width: 195 },
+          { x: 2845, y: Math.max(96, groundY - 105), width: 195 },
+          { x: 3110, y: Math.max(96, groundY - 150), width: 200 },
+          { x: 3380, y: Math.max(96, groundY - 95), width: 205 },
+          { x: 3650, y: Math.max(96, groundY - 145), width: 195 },
+          { x: 3920, y: Math.max(96, groundY - 100), width: 200 },
+          { x: 4190, y: Math.max(96, groundY - 150), width: 210 },
+          { x: 440, y: groundY - 46, width: 52, kind: "crate" },
+          { x: 835, y: groundY - 62, width: 58, kind: "crate" },
+          { x: 1110, y: groundY - 44, width: 48, kind: "crate" },
+          { x: 1640, y: groundY - 60, width: 58, kind: "crate" },
+          { x: 2150, y: groundY - 46, width: 52, kind: "crate" },
+          { x: 2680, y: groundY - 62, width: 58, kind: "crate" },
+          { x: 3210, y: groundY - 44, width: 48, kind: "crate" },
+          { x: 3755, y: groundY - 60, width: 58, kind: "crate" },
+          { x: 4305, y: groundY - 46, width: 52, kind: "crate" }
+        ];
+      }
+
+      function resize() {
+        const ratio = window.devicePixelRatio || 1;
+        width = window.innerWidth;
+        height = window.innerHeight;
+        canvas.width = Math.round(width * ratio);
+        canvas.height = Math.round(height * ratio);
+        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+        buildLevel();
+        if (player) {
+          player.x = Math.min(worldWidth - 24, Math.max(24, player.x));
+          if (player.y > groundY) {
+            player.y = groundY;
+            player.vy = 0;
+            player.grounded = true;
+          }
+          updateCamera();
+        }
+      }
+
+      function updateCamera() {
+        cameraX = Math.max(0, Math.min(worldWidth - width, player.x - width * 0.4));
+      }
+
+      function updateHud() {
+        healthBar.style.width = `${player.health}%`;
+        healthBar.style.background = player.health <= 30 ? "#ff5e65" : "#53df91";
+        ammoLabel.textContent = currentWeapon === "knife"
+          ? "近战"
+          : reloading ? "换弹中…" : `${player.ammo} / ${magazineSize}`;
+        roundLabel.textContent = round;
+        weaponLabel.textContent = currentWeapon === "knife" ? "刀" : "步枪";
+        scoreLabel.textContent = player.score;
+      }
+
+      function startGame() {
+        player = {
+          x: 100,
+          y: groundY,
+          previousY: groundY,
+          vx: 0,
+          vy: 0,
+          walkPhase: 0,
+          walkDirection: 1,
+          isRunning: false,
+          isWalking: false,
+          grounded: true,
+          health: 100,
+          ammo: magazineSize,
+          score: 0
+        };
+        bullets.length = 0;
+        enemyBullets.length = 0;
+        enemies.length = 0;
+        elapsed = 0;
+        round = 0;
+        roundDelay = 0;
+        fireTimer = 0;
+        muzzleFlash = 0;
+        knifeSwing = 0;
+        currentWeapon = "rifle";
+        nextHitTime = 0;
+        reloading = false;
+        reloadTimer = 0;
+        pointer.down = false;
+        cameraX = 0;
+        running = true;
+        overlay.hidden = true;
+        startRound();
+        updateHud();
+      }
+
+      function endGame() {
+        running = false;
+        pointer.down = false;
+        title.textContent = "游戏结束";
+        message.innerHTML = `最终得分：<strong>${player.score}</strong><br>再试一次，看看能坚持多久！`;
+        startButton.textContent = "重新开始";
+        overlay.hidden = false;
+      }
+
+      function reload() {
+        if (!running || currentWeapon === "knife" || reloading || player.ammo === magazineSize) return;
+        reloading = true;
+        reloadTimer = 1.05;
+        updateHud();
+      }
+
+      function aimAngle() {
+        const gunY = player.y - 36;
+        return Math.atan2(pointer.y - gunY, pointer.x + cameraX - player.x);
+      }
+
+      function weaponAimAngle() {
+        if (player.isRunning) return player.walkDirection < 0 ? Math.PI : 0;
+        return aimAngle();
+      }
+
+      function shoot() {
+        if (currentWeapon === "knife") {
+          fireTimer = 0.42;
+          knifeSwing = 0.24;
+          const angle = weaponAimAngle();
+          for (let i = enemies.length - 1; i >= 0; i--) {
+            const dx = enemies[i].x - player.x;
+            const dy = enemies[i].y - 27 - (player.y - 36);
+            const distance = Math.hypot(dx, dy);
+            const targetAngle = Math.atan2(dy, dx);
+            const angleDifference = Math.atan2(
+              Math.sin(targetAngle - angle),
+              Math.cos(targetAngle - angle)
+            );
+            if (distance <= 96 && Math.abs(angleDifference) < 1.05) {
+              damageEnemy(i, 48);
+            }
+          }
+          return;
+        }
+
+        if (player.ammo <= 0) {
+          reload();
+          return;
+        }
+        const angle = weaponAimAngle();
+        const startX = player.x + Math.cos(angle) * 74;
+        const startY = player.y - 36 + Math.sin(angle) * 74;
+        bullets.push({
+          x: startX,
+          y: startY,
+          vx: Math.cos(angle) * 780,
+          vy: Math.sin(angle) * 780,
+          life: 1.4
+        });
+        player.ammo--;
+        fireTimer = 0.18;
+        muzzleFlash = 0.07;
+        if (player.ammo === 0) reload();
+        updateHud();
+      }
+
+      function enemyShoot(enemy) {
+        const angle = Math.atan2(player.y - enemy.y, player.x - enemy.x);
+        const startX = enemy.x + Math.cos(angle) * 62;
+        const startY = enemy.y - 36 + Math.sin(angle) * 62;
+        enemyBullets.push({
+          x: startX,
+          y: startY,
+          vx: Math.cos(angle) * 470,
+          vy: Math.sin(angle) * 470,
+          damage: Math.min(7 + Math.floor(round / 2), 14),
+          life: 1.8
+        });
+      }
+
+      function spawnEnemy() {
+        const side = player.x < worldWidth - 500 ? 1 : -1;
+        const distance = 390 + Math.random() * 100;
+        const x = Math.max(40, Math.min(worldWidth - 40, player.x + side * distance));
+        const health = 82 + Math.min(round - 1, 12) * 18;
+        enemies.push({
+          x,
+          y: groundY,
+          vy: 0,
+          grounded: true,
+          health,
+          maxHealth: health,
+          aimAngle: 0,
+          fireAt: elapsed + 1.1,
+          jumpCooldown: 0.4,
+          hitFlash: 0,
+          walkPhase: Math.random() * Math.PI * 2,
+          walkDirection: Math.sign(player.x - x) || 1,
+          moving: true
+        });
+      }
+
+      function startRound() {
+        round++;
+        spawnEnemy();
+        updateHud();
+      }
+
+      function defeatEnemy(index) {
+        enemies.splice(index, 1);
+        player.score += round * 10;
+        roundDelay = 1.4;
+        updateHud();
+      }
+
+      function damageEnemy(index, damage) {
+        const enemy = enemies[index];
+        if (!enemy) return;
+        enemy.health -= damage;
+        enemy.hitFlash = 0.12;
+        if (enemy.health <= 0) defeatEnemy(index);
+      }
+
+      function landOnSurfaces(actor, previousY) {
+        if (actor.vy < 0) return;
+        if (previousY <= groundY && actor.y >= groundY) {
+          actor.y = groundY;
+          actor.vy = 0;
+          actor.grounded = true;
+        }
+        for (const platform of platforms) {
+          const overlaps = actor.x + 10 > platform.x && actor.x - 10 < platform.x + platform.width;
+          if (overlaps && previousY <= platform.y && actor.y >= platform.y) {
+            actor.y = platform.y;
+            actor.vy = 0;
+            actor.grounded = true;
+          }
+        }
+      }
+
+      function update(dt) {
+        elapsed += dt;
+        fireTimer = Math.max(0, fireTimer - dt);
+        muzzleFlash = Math.max(0, muzzleFlash - dt);
+        knifeSwing = Math.max(0, knifeSwing - dt);
+
+        if (reloading) {
+          reloadTimer -= dt;
+          if (reloadTimer <= 0) {
+            reloading = false;
+            player.ammo = magazineSize;
+            updateHud();
+          }
+        }
+
+        let direction = 0;
+        if (keys.has("a") || keys.has("arrowleft")) direction--;
+        if (keys.has("d") || keys.has("arrowright")) direction++;
+        const firing = pointer.down || fireTimer > 0;
+        player.isRunning = direction !== 0 && !firing;
+        player.isWalking = direction !== 0 && firing;
+        if (player.isRunning) {
+          player.walkDirection = direction;
+        } else {
+          const aimX = Math.cos(aimAngle());
+          if (Math.abs(aimX) > 0.1) player.walkDirection = Math.sign(aimX);
+        }
+        player.vx = direction * (player.isWalking ? 145 : 260);
+        player.x = Math.max(18, Math.min(worldWidth - 18, player.x + player.vx * dt));
+        if (direction !== 0 && player.grounded) {
+          player.walkPhase += dt * (player.isRunning ? 12 : 7.5);
+        }
+
+        const previousY = player.y;
+        player.vy += gravity * dt;
+        player.y += player.vy * dt;
+        player.grounded = false;
+        landOnSurfaces(player, previousY);
+        updateCamera();
+
+        if (pointer.down && (!reloading || currentWeapon === "knife") && fireTimer <= 0) shoot();
+
+        for (let i = enemies.length - 1; i >= 0; i--) {
+          const enemy = enemies[i];
+          const dx = player.x - enemy.x;
+          const distance = Math.abs(dx);
+          enemy.walkDirection = Math.sign(dx) || enemy.walkDirection;
+          enemy.aimAngle = Math.atan2(player.y - enemy.y, dx);
+          enemy.jumpCooldown = Math.max(0, enemy.jumpCooldown - dt);
+
+          if (enemy.grounded && enemy.jumpCooldown === 0 &&
+              player.y < enemy.y - 48 && distance < 420) {
+            enemy.vy = -700;
+            enemy.grounded = false;
+            enemy.jumpCooldown = 0.75;
+          }
+
+          enemy.moving = distance > 210;
+          if (enemy.moving) {
+            const speed = 92 + Math.min(round, 10) * 4;
+            enemy.x = Math.max(18, Math.min(worldWidth - 18,
+              enemy.x + enemy.walkDirection * speed * dt));
+            enemy.walkPhase += dt * 11;
+          }
+
+          const previousEnemyY = enemy.y;
+          enemy.vy += gravity * dt;
+          enemy.y += enemy.vy * dt;
+          enemy.grounded = false;
+          landOnSurfaces(enemy, previousEnemyY);
+          enemy.hitFlash = Math.max(0, enemy.hitFlash - dt);
+
+          if (distance >= 190 && distance < 720 &&
+              Math.abs(player.y - enemy.y) < 100 && elapsed >= enemy.fireAt) {
+            enemyShoot(enemy);
+            enemy.fireAt = elapsed + Math.max(0.78, 1.4 - Math.min(round, 12) * 0.04);
+          }
+
+          if (distance < 32 && Math.abs(player.y - enemy.y) < 55 &&
+              elapsed >= nextHitTime) {
+            player.health = Math.max(0, player.health - 10);
+            nextHitTime = elapsed + 0.55;
+            updateHud();
+            if (player.health === 0) {
+              endGame();
+              return;
+            }
+          }
+
+          for (let j = bullets.length - 1; j >= 0; j--) {
+            const bullet = bullets[j];
+            if (Math.hypot(enemy.x - bullet.x, enemy.y - 28 - bullet.y) < 18) {
+              bullets.splice(j, 1);
+              damageEnemy(i, 36);
+              break;
+            }
+          }
+        }
+
+        for (let i = bullets.length - 1; i >= 0; i--) {
+          const bullet = bullets[i];
+          bullet.x += bullet.vx * dt;
+          bullet.y += bullet.vy * dt;
+          bullet.life -= dt;
+          if (bullet.life <= 0 || bullet.x < 0 || bullet.x > worldWidth ||
+              bullet.y < -20 || bullet.y > height + 20) {
+            bullets.splice(i, 1);
+          }
+        }
+
+        for (let i = enemyBullets.length - 1; i >= 0; i--) {
+          const bullet = enemyBullets[i];
+          bullet.x += bullet.vx * dt;
+          bullet.y += bullet.vy * dt;
+          bullet.life -= dt;
+          if (Math.hypot(player.x - bullet.x, player.y - 28 - bullet.y) < 18) {
+            if (elapsed >= nextHitTime) {
+              player.health = Math.max(0, player.health - bullet.damage);
+              nextHitTime = elapsed + 0.45;
+              updateHud();
+              if (player.health === 0) {
+                enemyBullets.splice(i, 1);
+                endGame();
+                return;
+              }
+            }
+            enemyBullets.splice(i, 1);
+          } else if (bullet.life <= 0 || bullet.x < 0 || bullet.x > worldWidth ||
+                     bullet.y < -20 || bullet.y > height + 20) {
+            enemyBullets.splice(i, 1);
+          }
+        }
+
+        if (enemies.length === 0 && roundDelay > 0) {
+          roundDelay -= dt;
+          if (roundDelay <= 0) startRound();
+        }
+      }
+
+      function drawHeldArms(x, feetY, bob, bodyLean, color, handPositions, facing) {
+        const neckX = x + facing * 17 * Math.sin(bodyLean);
+        const neckY = feetY - bob - 23 - 17 * Math.cos(bodyLean);
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 3.5;
+        for (let arm = 0; arm < handPositions.length; arm++) {
+          const hand = handPositions[arm];
+          const shoulderX = neckX + (arm === 0 ? -2 : 2);
+          const dx = hand.x - shoulderX;
+          const dy = hand.y - neckY;
+          const length = Math.hypot(dx, dy) || 1;
+          const bend = arm === 0 ? -1 : 1;
+          const elbowX = (shoulderX + hand.x) / 2 + dy / length * bend * 5;
+          const elbowY = (neckY + hand.y) / 2 - dx / length * bend * 5;
+          ctx.beginPath();
+          ctx.moveTo(shoulderX, neckY);
+          ctx.lineTo(elbowX, elbowY);
+          ctx.lineTo(hand.x, hand.y);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(hand.x, hand.y, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      function drawRifleAndArms(x, feetY, bob, angle, color, facing, bodyLean, showFlash) {
+        const pivotX = x + facing * (20 * Math.sin(bodyLean) + 2);
+        const pivotY = feetY - bob - 36;
+        const facesLeft = Math.cos(angle) < 0;
+        const drawAngle = facesLeft
+          ? angle - (angle > 0 ? Math.PI : -Math.PI)
+          : angle;
+
+        ctx.save();
+        ctx.translate(pivotX, pivotY);
+        ctx.rotate(drawAngle);
+        if (facesLeft) ctx.scale(-1, 1);
+        if (gunImage.complete && gunImage.naturalWidth > 0) {
+          const gunWidth = 98;
+          const gunHeight = gunWidth * gunImage.naturalHeight / gunImage.naturalWidth;
+          ctx.globalCompositeOperation = "multiply";
+          ctx.drawImage(gunImage, -22, -gunHeight / 2, gunWidth, gunHeight);
+          ctx.globalCompositeOperation = "source-over";
+        } else {
+          ctx.fillStyle = "#303b44";
+          ctx.fillRect(-18, -5, 91, 7);
+          ctx.fillStyle = "#596773";
+          ctx.fillRect(2, -8, 26, 12);
+          ctx.fillRect(8, 2, 7, 12);
+        }
+        if (showFlash && muzzleFlash > 0) {
+          ctx.fillStyle = "#ffd166";
+          ctx.beginPath();
+          ctx.moveTo(76, -2);
+          ctx.lineTo(87, -7);
+          ctx.lineTo(83, -2);
+          ctx.lineTo(88, 2);
+          ctx.lineTo(76, 1);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        const pointInWeaponSpace = (localX, localY) => {
+          const mirroredX = localX * (facesLeft ? -1 : 1);
+          return {
+            x: pivotX + mirroredX * Math.cos(drawAngle) - localY * Math.sin(drawAngle),
+            y: pivotY + mirroredX * Math.sin(drawAngle) + localY * Math.cos(drawAngle)
+          };
+        };
+        drawHeldArms(x, feetY, bob, bodyLean, color,
+          [pointInWeaponSpace(11, 3), pointInWeaponSpace(30, 0)], facing);
+      }
+
+      function drawStickman(x, feetY, angle, color, isPlayer, moving, phase, moveDirection) {
+        const facing = moveDirection < 0 ? -1 : 1;
+        const runLean = isPlayer && player.isRunning;
+        const bodyLean = moving ? (runLean ? 0.15 : isPlayer ? 0.07 : 0.12) : 0.02;
+        const bob = moving ? Math.abs(Math.sin(phase * 2)) * (runLean ? 1.8 : 1) : 0;
+        ctx.save();
+        ctx.translate(x, feetY - bob);
+        ctx.scale(facing, 1);
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.lineWidth = 4;
+
+        for (let leg = 0; leg < 2; leg++) {
+          const legPhase = phase + leg * Math.PI;
+          const stride = moving ? Math.sin(legPhase) : 0;
+          const thighAngle = stride * 0.55;
+          const kneeBend = moving ? Math.max(0, -stride) * 0.72 : 0;
+          const shinAngle = thighAngle - kneeBend;
+          const hipX = leg === 0 ? -1.5 : 1.5;
+          const kneeX = hipX + Math.sin(thighAngle) * 12;
+          const kneeY = -23 + Math.cos(thighAngle) * 12;
+          const footX = kneeX + Math.sin(shinAngle) * 12;
+          const footY = Math.min(0, kneeY + Math.cos(shinAngle) * 12 - kneeBend * 2);
+
+          ctx.beginPath();
+          ctx.moveTo(hipX, -23);
+          ctx.lineTo(kneeX, kneeY);
+          ctx.lineTo(footX, footY);
+          ctx.lineTo(footX + 5, footY);
+          ctx.stroke();
+          ctx.fillStyle = color;
+          ctx.strokeStyle = "#17232b";
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(kneeX, kneeY, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 4;
+        }
+
+        ctx.save();
+        ctx.translate(0, -23);
+        ctx.rotate(bodyLean);
+        ctx.translate(0, 23);
+        ctx.lineWidth = 4;
+
+        ctx.beginPath();
+        ctx.moveTo(0, -40);
+        ctx.lineTo(0, -23);
+        ctx.stroke();
+        const headAngle = Math.atan2(Math.sin(angle), Math.cos(angle) * facing);
+        ctx.save();
+        ctx.translate(0, -48);
+        ctx.rotate(headAngle);
+        ctx.beginPath();
+        ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#18252c";
+        ctx.strokeStyle = "#18252c";
+        ctx.beginPath();
+        ctx.arc(3.2, -1.3, 1.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(6, 1);
+        ctx.lineTo(9, 2);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.restore();
+        ctx.restore();
+
+        if (isPlayer && currentWeapon === "knife") {
+          const pivotX = x + facing * (20 * Math.sin(bodyLean) + 2);
+          const pivotY = feetY - bob - 36;
+          const facesLeft = Math.cos(angle) < 0;
+          let drawAngle = facesLeft
+            ? angle - (angle > 0 ? Math.PI : -Math.PI)
+            : angle;
+          const swingProgress = knifeSwing > 0 ? 1 - knifeSwing / 0.24 : 0;
+          drawAngle += Math.sin(swingProgress * Math.PI) * 0.7;
+          const weaponScale = 0.58;
+
+          ctx.save();
+          ctx.translate(pivotX, pivotY);
+          ctx.rotate(drawAngle);
+          if (facesLeft) ctx.scale(-1, 1);
+          ctx.scale(weaponScale, weaponScale);
+          ctx.fillStyle = "#aebac2";
+          ctx.strokeStyle = "#53616a";
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(0, -4);
+          ctx.lineTo(43, -3);
+          ctx.lineTo(58, 0);
+          ctx.lineTo(43, 3);
+          ctx.lineTo(0, 4);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.strokeStyle = "#eef4f7";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(7, -1);
+          ctx.lineTo(47, -1);
+          ctx.stroke();
+          ctx.fillStyle = "#424b50";
+          ctx.fillRect(-18, -5, 15, 10);
+          ctx.fillStyle = "#674c3e";
+          ctx.fillRect(-17, -4, 13, 8);
+          ctx.fillStyle = "#b5bfc4";
+          ctx.fillRect(-3, -7, 4, 14);
+          ctx.fillRect(-16, -5, 2, 10);
+          ctx.restore();
+
+          const pointInWeaponSpace = (localX, localY) => {
+            const mirroredX = localX * weaponScale * (facesLeft ? -1 : 1);
+            const scaledY = localY * weaponScale;
+            return {
+              x: pivotX + mirroredX * Math.cos(drawAngle) - scaledY * Math.sin(drawAngle),
+              y: pivotY + mirroredX * Math.sin(drawAngle) + scaledY * Math.cos(drawAngle)
+            };
+          };
+          drawHeldArms(x, feetY, bob, bodyLean, color,
+            [pointInWeaponSpace(-10, 0), pointInWeaponSpace(-3, 3)], facing);
+        } else {
+          drawRifleAndArms(x, feetY, bob, angle, color, facing, bodyLean, isPlayer);
+        }
+      }
+
+      function drawBackground() {
+        const sky = ctx.createLinearGradient(0, 0, 0, height);
+        sky.addColorStop(0, "#172632");
+        sky.addColorStop(1, "#354b50");
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, width, height);
+
+        ctx.fillStyle = "#ffffff0b";
+        for (let i = 0; i < 6; i++) {
+          const x = ((i * 230 - cameraX * 0.18) % (width + 300) + width + 300) % (width + 300) - 100;
+          ctx.beginPath();
+          ctx.arc(x, height * 0.26 + (i % 2) * 28, 55 + (i % 3) * 14, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.fillStyle = "#1c3038";
+        ctx.beginPath();
+        ctx.moveTo(0, groundY);
+        for (let x = 0; x <= width + 100; x += 100) {
+          const ridge = groundY - 100 - Math.sin((x + cameraX * 0.25) * 0.008) * 35;
+          ctx.lineTo(x, ridge);
+        }
+        ctx.lineTo(width, groundY);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = "#182a31";
+        for (let i = 0; i < 12; i++) {
+          const worldX = i * 430 + 60;
+          const x = worldX - cameraX * 0.42;
+          const buildingWidth = 72 + (i * 31) % 70;
+          const buildingHeight = 44 + (i * 19) % 64;
+          if (x + buildingWidth < 0 || x > width) continue;
+          ctx.fillRect(x, groundY - 112 - buildingHeight, buildingWidth, buildingHeight);
+          ctx.fillRect(x + buildingWidth * 0.36, groundY - 120 - buildingHeight, 5, 8);
+          ctx.fillStyle = "#2c4144";
+          for (let windowY = groundY - 100 - buildingHeight;
+               windowY < groundY - 125; windowY += 18) {
+            ctx.fillRect(x + 12, windowY, 8, 6);
+            ctx.fillRect(x + buildingWidth - 22, windowY, 8, 6);
+          }
+          ctx.fillStyle = "#182a31";
+        }
+      }
+
+      function draw() {
+        drawBackground();
+
+        ctx.fillStyle = "#273b3b";
+        ctx.fillRect(0, groundY, width, height - groundY);
+        ctx.fillStyle = "#67a66a";
+        ctx.fillRect(0, groundY, width, 8);
+        ctx.fillStyle = "#3c5a4b";
+        ctx.fillRect(0, groundY + 8, width, 5);
+
+        for (const platform of platforms) {
+          const x = platform.x - cameraX;
+          if (x + platform.width < 0 || x > width) continue;
+          if (platform.kind === "crate") {
+            const crateHeight = groundY - platform.y;
+            ctx.fillStyle = "#66533f";
+            ctx.fillRect(x, platform.y, platform.width, crateHeight);
+            ctx.strokeStyle = "#a58a61";
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x + 2, platform.y + 2, platform.width - 4, crateHeight - 4);
+            ctx.beginPath();
+            ctx.moveTo(x + 4, platform.y + 4);
+            ctx.lineTo(x + platform.width - 4, groundY - 4);
+            ctx.moveTo(x + platform.width - 4, platform.y + 4);
+            ctx.lineTo(x + 4, groundY - 4);
+            ctx.stroke();
+            continue;
+          }
+          ctx.fillStyle = "#46565b";
+          ctx.fillRect(x, platform.y, platform.width, 14);
+          ctx.fillStyle = "#83b879";
+          ctx.fillRect(x, platform.y, platform.width, 4);
+          ctx.fillStyle = "#202d31";
+          ctx.fillRect(x + 8, platform.y + 14, platform.width - 16, 5);
+          ctx.fillStyle = "#36454a";
+          ctx.fillRect(x + 18, platform.y + 19, 6, 12);
+          ctx.fillRect(x + platform.width - 24, platform.y + 19, 6, 12);
+          ctx.fillStyle = "#b8c5b0";
+          for (let rivetX = x + 24; rivetX < x + platform.width - 12; rivetX += 38) {
+            ctx.fillRect(rivetX, platform.y + 7, 3, 3);
+          }
+        }
+
+        for (const bullet of bullets) {
+          ctx.fillStyle = "#ffd166";
+          ctx.beginPath();
+          ctx.arc(bullet.x - cameraX, bullet.y, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        for (const bullet of enemyBullets) {
+          ctx.fillStyle = "#ff8982";
+          ctx.beginPath();
+          ctx.arc(bullet.x - cameraX, bullet.y, 4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        for (const enemy of enemies) {
+          drawStickman(enemy.x - cameraX, enemy.y, enemy.aimAngle,
+            enemy.hitFlash > 0 ? "#ffffff" : "#ff626b", false,
+            enemy.moving, enemy.walkPhase, enemy.walkDirection);
+          const barX = enemy.x - cameraX - 20;
+          const barY = enemy.y - 67;
+          ctx.fillStyle = "#111820";
+          ctx.fillRect(barX, barY, 40, 5);
+          ctx.fillStyle = "#ff626b";
+          ctx.fillRect(barX + 1, barY + 1,
+            38 * Math.max(0, enemy.health / enemy.maxHealth), 3);
+        }
+
+        if (player) {
+          drawStickman(player.x - cameraX, player.y, weaponAimAngle(), "#68d9ff", true,
+            (player.isWalking || player.isRunning) && player.grounded,
+            player.walkPhase, player.walkDirection);
+        }
+      }
+
+      function frame(timestamp) {
+        const dt = Math.min((timestamp - lastFrame) / 1000 || 0, 0.04);
+        lastFrame = timestamp;
+        if (running) update(dt);
+        draw();
+        requestAnimationFrame(frame);
+      }
+
+      window.addEventListener("resize", resize);
+      window.addEventListener("keydown", event => {
+        const key = event.key.toLowerCase();
+        const alreadyPressed = keys.has(key);
+        if (["a", "d", "arrowleft", "arrowright", "w", "arrowup", " "].includes(key)) {
+          event.preventDefault();
+        }
+        keys.add(key);
+        if (running && !alreadyPressed && (key === "w" || key === "arrowup" || key === " ")) {
+          if (player.grounded) {
+            player.vy = -720;
+            player.grounded = false;
+          }
+        }
+        if (key === "r") reload();
+        if (key === "1" || key === "2") {
+          currentWeapon = key === "1" ? "rifle" : "knife";
+          updateHud();
+        }
+      });
+      window.addEventListener("keyup", event => keys.delete(event.key.toLowerCase()));
+      window.addEventListener("blur", () => {
+        keys.clear();
+        pointer.down = false;
+      });
+      canvas.addEventListener("pointermove", event => {
+        const rect = canvas.getBoundingClientRect();
+        pointer.x = event.clientX - rect.left;
+        pointer.y = event.clientY - rect.top;
+      });
+      canvas.addEventListener("pointerdown", event => {
+        if (event.button !== 0) return;
+        pointer.down = true;
+        canvas.setPointerCapture(event.pointerId);
+      });
+      canvas.addEventListener("pointerup", event => {
+        if (event.button === 0) pointer.down = false;
+      });
+      canvas.addEventListener("pointercancel", () => pointer.down = false);
+      startButton.addEventListener("click", startGame);
+
+      resize();
+      player = {
+        x: 100,
+        y: groundY,
+        previousY: groundY,
+        vx: 0,
+        vy: 0,
+        walkPhase: 0,
+        walkDirection: 1,
+        isRunning: false,
+        isWalking: false,
+        grounded: true,
+        health: 100,
+        ammo: magazineSize,
+        score: 0
+      };
+      pointer.x = 220;
+      pointer.y = height / 2;
+      updateHud();
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>
